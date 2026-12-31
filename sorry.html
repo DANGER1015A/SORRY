@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forever Rose</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const TILT = 0.60; // how far we look down into the rose
+const MESSAGE = "I'm sorrrryyyyy😭.";   // typed at the bottom
+
+// Each ring: petals, radius, height, width (radians), curled lip, start angle
+const RINGS = [
+  { n: 5, R: 1.25, H: 0.34, W: 1.60, curl: 0.16, start: 0.95 },
+  { n: 5, R: 1.00, H: 0.48, W: 1.70, curl: 0.14, start: 0.30 },
+  { n: 5, R: 0.72, H: 0.72, W: 1.80, curl: 0.10, start: 1.00 },
+  { n: 4, R: 0.50, H: 0.94, W: 2.20, curl: 0.05, start: 0.20 }
+];
+
+// The spiral centre: 7 thin petals, each turned and set a little further out
+for (let j = 0; j < 7; j++) {
+  RINGS.push({ n: 1, R: 0.05 + j * 0.055, H: 1.12 - j * 0.012, W: 3.9,
+               curl: 0, start: j * 2.4, twist: 0.3 });
+}
+
+// A point on a petal. u: -1..1 across, v: 0 (base) .. 1 (top edge)
+function point(p, u, v) {
+  const t = v * (1 - 0.22 * Math.pow(Math.abs(u), 3));    // rounded top
+  const lip = Math.pow(Math.max(0, t - 0.72) / 0.28, 2);  // rolled-back rim
+  const a = p.angle + u * p.W / 2 * (0.45 + 0.55 * Math.sin(Math.min(t, 0.8) * 1.96));
+  const r = p.R * (Math.pow(Math.sin(t * 1.45), 0.8) + (p.twist || 0.07) * u) + p.curl * lip;
+  const z = p.H * Math.pow(t, 1.5) - p.curl * 0.6 * lip + 0.025 * Math.sin(u * 5 + p.angle) * t * t;
+  return [r * Math.cos(a), r * Math.sin(a), z];
+}
+
+// Works out every petal surface and every letter of the rose
+function makeRose(project, S) {
+  const items = [];
+  RINGS.forEach((ring, k) => {
+    for (let i = 0; i < ring.n; i++) {
+      const p = { ...ring, angle: ring.start + i * 2 * Math.PI / ring.n };
+      p.R *= 1 + 0.03 * (i % 3);
+
+      // 1. Petal surface
+      const NU = 16, NV = 14;
+      for (let a = 0; a < NU; a++) for (let b = 0; b < NV; b++) {
+        const q = [[a, b], [a + 1, b], [a + 1, b + 1], [a, b + 1]]
+          .map(([m, n]) => project(point(p, m / NU * 2 - 1, n / NV)));
+        const v = (b + 0.5) / NV;
+        items.push({
+          d: (q[0].d + q[1].d + q[2].d + q[3].d) / 4,
+          q, color: `hsl(336, 85%, ${3 + 15 * v * v + 3 * Math.min(k, 4) + (p.twist ? (k % 2) * 6 - 3 : i % 2 * 3)}%)`
+        });
+      }
+
+      // 2. Rows of SORRY that follow the curve of the petal
+      const size = S * (p.twist ? 0.021 : 0.026);
+      const rows = Math.max(6, Math.round(Math.max(p.H, p.R) * S / (size * 1.05)));
+      const first = p.twist ? Math.ceil(rows * 0.55) : 2;
+      for (let row = first; row <= rows; row++) {
+        const v = row / rows;
+        let prev = project(point(p, -0.97, v)), run = 0;
+        const letters = [];
+        for (let j = 1; j <= 200; j++) {
+          const u = -0.97 + 1.94 * j / 200;
+          const cur = project(point(p, u, v));
+          run += Math.hypot(cur.x - prev.x, cur.y - prev.y);
+          if (run >= size * 0.66) {
+            run = 0;
+            let ang = Math.atan2(cur.y - prev.y, cur.x - prev.x);
+            const back = Math.cos(ang) < 0;
+            if (back) ang += Math.PI;                // never upside down
+            const rim = row === rows;
+            const side = Math.cos(p.angle + u * p.W / 2 + 0.7);
+            const light = Math.min(88, 22 + 26 * v * v + 6 * side + 4 * Math.min(k, 4) + (rim ? (p.twist ? 16 : 24) : 0));
+            letters.push({
+              back, rim,
+              d: cur.d + 0.035, x: cur.x, y: cur.y, ang,
+              size: rim ? size * 1.25 : size,
+              color: `hsl(${336 + 6 * side}, 92%, ${light}%)`
+            });
+          }
+          prev = cur;
+        }
+        // Where a row runs right to left, flip its order so it never reads YRROS
+        for (let s = 0, e; s < letters.length; s = e) {
+          for (e = s + 1; e < letters.length && letters[e].back === letters[s].back; e++);
+          for (let n = s; n < e; n++) {
+            const pos = letters[s].back ? e - 1 - (n - s) : n;
+            items.push({ ...letters[pos], ch: "SORRY "[(n - s) % 6] });
+          }
+        }
+      }
+    }
+  });
+  items.sort((a, b) => a.d - b.d);       // far things first
+  return items;
+}
+
+// Is the point (x, y) inside this four-cornered shape?
+function inside(q, x, y) {
+  let hit = false;
+  for (let i = 0, j = 3; i < 4; j = i++)
+    if ((q[i].y > y) !== (q[j].y > y) &&
+        x < (q[j].x - q[i].x) * (y - q[i].y) / (q[j].y - q[i].y) + q[i].x) hit = !hit;
+  return hit;
+}
+
+// Keeps only the letters that no nearer petal is covering
+function visibleLetters(items) {
+  const grid = new Map(), seen = [];
+  for (let n = items.length - 1; n >= 0; n--) {      // nearest first
+    const it = items[n];
+    if (it.q) {
+      const xs = it.q.map(p => p.x), ys = it.q.map(p => p.y);
+      for (let gx = Math.floor(Math.min(...xs) / 20); gx <= Math.floor(Math.max(...xs) / 20); gx++)
+        for (let gy = Math.floor(Math.min(...ys) / 20); gy <= Math.floor(Math.max(...ys) / 20); gy++) {
+          const key = gx + "," + gy;
+          if (!grid.has(key)) grid.set(key, []);
+          grid.get(key).push(it.q);
+        }
+    } else if (it.ch !== " ") {
+      const near = grid.get(Math.floor(it.x / 20) + "," + Math.floor(it.y / 20)) || [];
+      if (!near.some(q => inside(q, it.x, it.y))) seen.push(it);
+    }
+  }
+  return seen.reverse();
+}
+
+// A hidden canvas the size of the screen
+function layer(w, h, dpr) {
+  const c = document.createElement("canvas");
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  return [c, g];
+}
+
+// Each kind of letter is drawn once, saved, and then stamped (much faster)
+const stamps = new Map();
+function drawLetter(g, q, x, y, angle) {
+  if (!q.img) {
+    const [hue, sat, light] = q.color.match(/[\d.]+/g).map(Number);
+    const size = Math.round(q.size * 2) / 2;
+    const color = `hsl(${Math.round(hue / 4) * 4}, ${sat}%, ${Math.round(light / 4) * 4}%)`;
+    const key = q.ch + size + color;
+    if (!stamps.has(key)) {
+      const c = document.createElement("canvas");
+      c.width = c.height = Math.ceil(size * 2 * dpr);
+      const p = c.getContext("2d");
+      p.font = `bold ${size * dpr}px Arial`;
+      p.textAlign = "center"; p.textBaseline = "middle";
+      p.fillStyle = color;
+      p.fillText(q.ch, c.width / 2, c.height / 2);
+      stamps.set(key, c);
+    }
+    q.img = stamps.get(key);
+  }
+  const d = q.img.width / dpr, half = d / 2;
+  if (!angle) { g.drawImage(q.img, x - half, y - half, d, d); return; }
+  g.save();
+  g.translate(x, y); g.rotate(angle);
+  g.drawImage(q.img, -half, -half, d, d);
+  g.restore();
+}
+
+let w, h, dpr, letters, bed, landed, landedG, glow, start;
+
+function setup() {
+   w = innerWidth; h = innerHeight; dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+  stamps.clear();
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  canvas.style.width = w + "px"; canvas.style.height = h + "px";
+
+  const S = Math.min(w / 3.0, h / 2.5);
+  const project = ([x, y, z]) => ({
+    x: w / 2 + x * S,
+    y: h * 0.47 - (y * Math.sin(TILT) + (z - 0.5) * Math.cos(TILT)) * S,
+    d: z * Math.sin(TILT) - y * Math.cos(TILT)   // bigger = nearer to us
+  });
+  const items = makeRose(project, S);
+
+  // The dark petal shapes that sit behind the letters
+  let g;
+  [bed, g] = layer(w, h, dpr);
+  for (const it of items) {
+    if (!it.q) continue;
+    g.beginPath();
+    it.q.forEach((pt, i) => i ? g.lineTo(pt.x, pt.y) : g.moveTo(pt.x, pt.y));
+    g.closePath();
+    g.fillStyle = g.strokeStyle = it.color;
+    g.fill(); g.stroke();
+  }
+
+  // Each letter gets a starting place and a time to set off
+  letters = visibleLetters(items);
+  for (const q of letters) {
+    q.turn = q.rim ? q.ang : 0;
+    q.fromX = q.x + (Math.random() - 0.5) * w * 0.7;
+    q.fromY = q.y + h * (0.35 + Math.random() * 0.6);
+    const far = Math.hypot(q.x - w / 2, q.y - h * 0.4) / (h * 0.8);
+    q.delay = 0.3 + far * 3.2 + Math.random() * 0.8;   // centre arrives first
+    q.done = false;
+  }
+
+  // The glow is worked out once, from the finished rose
+  const [full, f] = layer(w, h, dpr);
+  f.drawImage(bed, 0, 0, w, h);
+  for (const q of letters) drawLetter(f, q, q.x, q.y, q.turn);
+  let gg;
+  [glow, gg] = layer(w, h, dpr);
+  gg.filter = `blur(${9 * dpr}px)`;
+  gg.drawImage(full, 0, 0, w, h);
+
+  [landed, landedG] = layer(w, h, dpr);   // letters that have arrived stay here
+  start = null;
+}
+
+// Falling petals
+const petals = Array.from({ length: 24 }, () => ({
+  x: Math.random(), y: Math.random(), size: 4 + Math.random() * 7,
+  speed: 0.02 + Math.random() * 0.035, phase: Math.random() * 6.3
+}));
+
+let finished = null;            // the completed rose, saved as one picture
+let words = [], sheet;          // flying words, all kept on one "sprite sheet"
+
+// Joins neighbouring letters into words, so there are far fewer things to move
+function makeWords() {
+  const cells = new Map(), used = new Set();
+  const key = (x, y) => Math.floor(x / 20) + "," + Math.floor(y / 20);
+  for (const q of letters) {
+    const k = key(q.x, q.y);
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(q);
+  }
+  const next = (a, ch) => {       // closest free letter "ch" beside letter a
+    let best = null, near = a.size * 1.3;
+    for (const dx of [-20, 0, 20]) for (const dy of [-20, 0, 20])
+      for (const b of cells.get(key(a.x + dx, a.y + dy)) || []) {
+        const d = Math.hypot(b.x - a.x, b.y - a.y);
+        if (b.ch === ch && d < near && !used.has(b)) { best = b; near = d; }
+      }
+    return best;
+  };
+
+  words = [];
+  [..."SORRY"].forEach((first, i) => {
+    for (const q of letters) {
+      if (q.ch !== first || used.has(q)) continue;
+      used.add(q);
+      const list = [q];
+      for (const ch of "SORRY".slice(i + 1)) {
+        const b = next(list[list.length - 1], ch);
+        if (!b) break;
+        used.add(b); list.push(b);
+      }
+      words.push({ list, q });
+    }
+  });
+
+  // Give every word its own spot on the sheet
+  let sx = 0, sy = 0, row = 0;
+  for (const word of words) {
+    const pad = word.q.size, xs = word.list.map(q => q.x), ys = word.list.map(q => q.y);
+    word.x = Math.min(...xs) - pad;
+    word.y = Math.min(...ys) - pad;
+    word.pw = Math.ceil((Math.max(...xs) - word.x + pad) * dpr);
+    word.ph = Math.ceil((Math.max(...ys) - word.y + pad) * dpr);
+    if (sx + word.pw > 2048) { sx = 0; sy += row; row = 0; }
+    word.sx = sx; word.sy = sy;
+    sx += word.pw; row = Math.max(row, word.ph);
+  }
+  sheet = document.createElement("canvas");
+  sheet.width = 2048; sheet.height = sy + row;
+  const g = sheet.getContext("2d");
+  for (const word of words) {
+    g.setTransform(dpr, 0, 0, dpr, word.sx, word.sy);
+    for (const q of word.list) drawLetter(g, q, q.x - word.x, q.y - word.y, q.turn);
+  }
+}
+
+function animate(now) {
+  if (start === null) { start = now; finished = null; makeWords(); }
+  const t = (now - start) / 1000;                 // seconds since opening
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (finished) {
+    ctx.drawImage(finished, 0, 0, w, h);          // one picture, very cheap
+  } else {
+    const rise = Math.min(1, t / 7.5);            // surfaces and glow fade in
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+    ctx.globalAlpha = rise * rise;
+    ctx.drawImage(bed, 0, 0, w, h);
+    ctx.globalAlpha = 1;
+
+    const flying = [];
+    let waiting = 0;
+    for (const word of words) {
+      if (word.done) continue;
+      const k = (t - word.q.delay * 1.5) / 1.2;   // set off a few at a time
+      if (k >= 1) {                               // landed: keep it for good
+        for (const q of word.list) drawLetter(landedG, q, q.x, q.y, q.turn);
+        word.done = true; continue;
+      }
+      waiting++;
+      if (k > 0) flying.push([word, (1 - k) ** 3]);
+    }
+    ctx.drawImage(landed, 0, 0, w, h);
+    for (const [word, left] of flying)
+      ctx.drawImage(sheet, word.sx, word.sy, word.pw, word.ph,
+        word.x + (word.q.fromX - word.q.x) * left,
+        word.y + (word.q.fromY - word.q.y) * left,
+        word.pw / dpr, word.ph / dpr);
+
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = 0.4 * rise * rise;
+    ctx.drawImage(glow, 0, 0, w, h);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+
+    if (waiting === 0 && rise === 1) {            // all landed: save the result
+      const [c, g] = layer(w, h, dpr);
+      g.drawImage(canvas, 0, 0, w, h);
+      finished = c;
+    }
+  }
+
+  const solid = Math.min(1, Math.max(0, (t - 7.5) / 1.5));   // petals start falling
+  ctx.fillStyle = "#e8327a";
+  ctx.globalAlpha = 0.7 * solid;
+  for (const q of petals) {
+    const y = ((q.y + t * q.speed) % 1) * (h + 40) - 20;
+    const x = q.x * w + Math.sin(t * 0.8 + q.phase) * 25;
+    ctx.beginPath();
+    ctx.ellipse(x, y, q.size * 0.7 * (0.35 + 0.65 * Math.abs(Math.sin(t + q.phase))),
+                q.size, t * 0.7 + q.phase, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  if (t > 8) {                                    // the message types itself
+    ctx.fillStyle = "#ffd9e8";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = `${Math.min(30, w / 18)}px Georgia`;
+    ctx.fillText(MESSAGE.slice(0, Math.floor((t - 8) * 11)), w / 2, h * 0.95);
+  }
+  requestAnimationFrame(animate);
+}
+
+addEventListener("resize", setup);
+canvas.addEventListener("click", setup);        // click to replay
+setup();
+requestAnimationFrame(animate);
+</script>
+<style>@keyframes showCool { to { opacity: 1; } }</style>
+<div style="position: fixed; top: 30px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+            font: bold 10px Arial; color: #ffd9e8; pointer-events: none;
+            opacity: 0; animation: showCool .5s 13s forwards;">You forgive me already, right? 🥰🔪</div>
+<style>@keyframes showCool { to { opacity: 1; } }</style>
+<div style="position: fixed; top: 42px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+            font: bold 10px Arial; color: #ffd9e8; pointer-events: none;
+            opacity: 0; animation: showCool .5s 14s forwards;">(baapree, Kitnaaaaaaa effort karna padta hai 🙄)</div>
+</body>
+</html>
